@@ -77,7 +77,7 @@ def projection_tier(row: pd.Series) -> str:
 
 def model_role(row: pd.Series) -> str:
     version = str(row.get("Model Version") or "").upper()
-    if version == "1.1.3B":
+    if version in {"1.1.3B", "1.1.4"}:
         return "Production model"
     if version == "1.1.3E":
         return "Research model"
