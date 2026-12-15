@@ -11,7 +11,7 @@ from typing import Any
 import pandas as pd
 
 from cbb_dashboard.best_odds_archive import archive_event_key, extract_best_odds_records
-from cbb_dashboard.recovery import PipelineRun, AlreadyRunning, verified_upsert
+from cbb_dashboard.recovery import PipelineRun, AlreadyRunning, verified_upsert, retry_transport
 from cbb_dashboard.owlsinsight_odds_provider import (
     DEFAULT_BOOKS,
     OwlsInsightOddsConfig,
@@ -42,18 +42,22 @@ def now_utc() -> pd.Timestamp:
 
 
 def current_window(client: Any, now: pd.Timestamp) -> list[dict[str, Any]]:
-    lo = (now - pd.Timedelta(hours=24)).isoformat()
-    hi = (now + pd.Timedelta(days=LOOKAHEAD_DAYS)).isoformat()
-    response = (
-        client.table(CARD_VIEW)
-        .select("*")
-        .gte("commence_time_utc", lo)
-        .lte("commence_time_utc", hi)
-        .order("captured_at_utc", desc=False)
-        .limit(20000)
-        .execute()
-    )
-    return rows(response)
+    # The old view ranked the entire archive before applying the time filter.
+    # The RPC narrows event keys before ranking, retaining original opens.
+    params = {"window_time": now.isoformat(), "days_ahead": LOOKAHEAD_DAYS}
+    result = []
+    page_size = 250
+    while True:
+        def page():
+            return (client.rpc("cbb_odds_window_v114", params)
+                    .order("captured_at_utc").order("id").order("snapshot_role")
+                    .range(len(result), len(result) + page_size - 1).execute())
+        batch = rows(retry_transport(page))
+        result.extend(batch)
+        if len(batch) < page_size:
+            return result
+        if len(result) >= 50000:
+            raise RuntimeError("CBB odds window exceeded safe paging bound")
 
 
 def event_state(existing: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
