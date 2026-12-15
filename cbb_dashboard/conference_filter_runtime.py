@@ -20,7 +20,7 @@ def _multiselect(label: str, options: Any, *args, **kwargs):
             CONFERENCE_FILTERS,
             index=0,
             key="cbb_filter_conference_status",
-            help="Conference games require both teams to resolve to the same current conference. Non-conference games require two resolved teams in different conferences. This metadata is display-only and never enters V1.1.3B.",
+            help="Conference games require both teams to resolve to the same current conference. Non-conference games require two resolved teams in different conferences. This metadata is display-only and never enters the forecast.",
         )
     return result
 

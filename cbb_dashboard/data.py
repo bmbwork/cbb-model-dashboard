@@ -170,7 +170,7 @@ def normalize_board(frame: pd.DataFrame) -> tuple[pd.DataFrame, BoardReport]:
     board["_baseline_pick"] = board.get("V1.0.1 Baseline Pick", "").fillna("").astype(str)
     board["_pick_changed"] = board["Model Pick"].astype(str).ne(board["_baseline_pick"])
     board["_game_label"] = board["Away Team"].astype(str) + " @ " + board["Home Team"].astype(str)
-    board["_is_champion"] = board["Model Version"].astype(str).str.upper().eq("1.1.3B")
+    board["_is_champion"] = board["Model Version"].astype(str).str.upper().isin({"1.1.3B", "1.1.4"})
 
     if "Start Time UTC" in board.columns:
         board["_start_dt"] = pd.to_datetime(board["Start Time UTC"], errors="coerce", utc=True)

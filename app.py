@@ -264,7 +264,7 @@ def status_strip(report, board: pd.DataFrame) -> None:
     graded_mask = board.get("_grade_eligible", pd.Series(False, index=board.index)).fillna(False).astype(bool)
     finals = int(graded_mask.sum())
     spread_known = int(board.loc[graded_mask, "_spread_correct"].notna().sum()) if finals and "_spread_correct" in board.columns else 0
-    is_champion = str(report.model_version).upper() == "1.1.3B"
+    is_champion = str(report.model_version).upper() == "1.1.4"
     engine_value = "Production model" if is_champion else "Historical model"
     slate_value = f"Final {finals}/{len(board)}" if finals else "Pregame"
     slate_detail = f"{spread_known} game(s) have a saved spread" if finals else "Published before games started"
@@ -278,6 +278,10 @@ def status_strip(report, board: pd.DataFrame) -> None:
     </div>
     """
     st.markdown(compact_html(html), unsafe_allow_html=True)
+    if is_champion:
+        st.caption("Scores use the unadjusted simulation. Win probabilities are under review. "
+                   "The team that wins more simulations can have a lower average score. "
+                   "Model spreads are shown from the pick’s perspective.")
 
 def published_time(record: dict[str, Any] | None) -> str:
     raw = (record or {}).get("published_at")
@@ -293,7 +297,7 @@ def render_header(report, record: dict[str, Any] | None, compact: bool = False) 
     rev = (record or {}).get("revision") or 1
     stamp = published_time(record)
     publication = f"Published revision {rev}" + (f" • {stamp}" if stamp else "")
-    role = "Production Champion" if str(report.model_version).upper() == "1.1.3B" else "Historical"
+    role = "Production Champion" if str(report.model_version).upper() == "1.1.4" else "Historical"
     if not compact:
         st.markdown('<div class="cbb-kicker">COLLEGE BASKETBALL INTELLIGENCE</div>', unsafe_allow_html=True)
         st.markdown(
@@ -339,7 +343,7 @@ def render_home(records: list[dict[str, Any]], store_error: str | None = None) -
     with c1:
         metric_card("Latest published slate", latest, "Open Game Board")
     with c2:
-        metric_card("Forecasting champion", "V1.1.3B", "Frozen production model")
+        metric_card("Forecasting champion", "V1.1.4", "Independent baseline projections")
     with c3:
         metric_card("Market provider", "Owls Insight", "Sportsbook layer only")
     if store_error:
@@ -354,6 +358,8 @@ def render_home(records: list[dict[str, Any]], store_error: str | None = None) -
 
 def format_board_for_table(board: pd.DataFrame) -> pd.DataFrame:
     out = board_table(board)
+    if "Fair Spread For Pick" in board.columns:
+        out["Fair Spread"] = board["Fair Spread For Pick"].combine_first(out["Fair Spread"])
     # Remove simulation internals from the public table; the card translates them into a plain-English outcome range.
     out = out.drop(columns=[c for c in ["Home Margin P10", "Home Margin P90"] if c in out.columns], errors="ignore")
     if "Win Probability" in out.columns:
@@ -472,7 +478,7 @@ def _compact_slate_table(board: pd.DataFrame) -> pd.DataFrame:
         "Home AP": pd.to_numeric(work.get("Home Rank"), errors="coerce"),
         "Model Pick": work.get("Model Pick"),
         "Win Chance": pd.to_numeric(work.get("Win Probability"), errors="coerce"),
-        "Model Spread": pd.to_numeric(work.get("Fair Spread"), errors="coerce"),
+        "Model Spread": pd.to_numeric(work.get("Fair Spread For Pick",work.get("Fair Spread")), errors="coerce"),
         "Best Spread": pd.to_numeric(work.get("_filter_best_spread"), errors="coerce"),
         "Best ML": pd.to_numeric(work.get("_filter_best_ml"), errors="coerce"),
         "Spread Disagreement": pd.to_numeric(work.get("_filter_spread_gap"), errors="coerce"),
@@ -492,7 +498,7 @@ def _compact_slate_table(board: pd.DataFrame) -> pd.DataFrame:
 def render_slates_by_date(board: pd.DataFrame, report) -> None:
     st.markdown('<div class="cbb-kicker">SLATE DISCOVERY</div>', unsafe_allow_html=True)
     st.markdown('<div class="section-title">Filter this slate</div>', unsafe_allow_html=True)
-    st.markdown('<div class="slate-filter-note">Filters change only what is displayed. They never alter V1.1.3B, rewrite a published forecast, or use sportsbook information as a model input.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="slate-filter-note">Filters change only what is displayed. The published forecast stays fixed. Sportsbook information is shown for comparison.</div>', unsafe_allow_html=True)
 
     teams = sorted(set(board.get("Home Team", pd.Series(dtype=str)).astype(str)).union(set(board.get("Away Team", pd.Series(dtype=str)).astype(str))))
     st.caption("Choose every filter you want, then press GO once to update the slate.")
@@ -695,7 +701,7 @@ def _market_table(board: pd.DataFrame) -> pd.DataFrame:
         "Home Team": board.get("Home Team"),
         "Model Pick": board.get("Model Pick"),
         "Model Win Probability": board.get("Win Probability"),
-        "Model Spread": board.get("Fair Spread"),
+        "Model Spread": board.get("Fair Spread For Pick",board.get("Fair Spread")),
         "Betting Crowd": board.get("Betting Label", pd.Series("", index=board.index)),
         "Betting Read": board.apply(betting_crowd_read, axis=1),
         "Line Move Toward": research.get("Line Move Toward"),
@@ -719,7 +725,7 @@ def _market_table(board: pd.DataFrame) -> pd.DataFrame:
 def render_market_terminal(board: pd.DataFrame, market_snapshots: pd.DataFrame, market_error: str | None, allow_download: bool = False) -> None:
     st.markdown('<div class="cbb-kicker">BETTING MARKET INTELLIGENCE</div>', unsafe_allow_html=True)
     st.markdown('<div class="section-title">Market Terminal</div>', unsafe_allow_html=True)
-    st.markdown('<div class="firewall-note"><strong>Market firewall:</strong> sportsbook lines and betting-crowd context are downstream information only. They never change the V1.1.3B production prediction.</div>', unsafe_allow_html=True)
+    st.markdown('<div class="firewall-note"><strong>Market firewall:</strong> sportsbook lines and betting-crowd context are downstream information only. They never change the published prediction.</div>', unsafe_allow_html=True)
 
     if market_error:
         st.info("Market storage is not ready on this deployment yet. The model board remains fully available. Run the latest Market Terminal Supabase migration from the setup notes to enable persistent market intelligence.")
@@ -822,9 +828,9 @@ def render_performance_lab(records: list[dict[str, Any]]) -> None:
     st.markdown('<div class="section-title">Performance Lab</div>', unsafe_allow_html=True)
     st.markdown('<div class="firewall-note"><strong>Results only:</strong> this page measures past predictions. It never changes future predictions.</div>', unsafe_allow_html=True)
     graded_records = [r for r in records if r.get("grading_json")]
-    champion_records = [r for r in graded_records if str(r.get("model_version") or "").upper() == "1.1.3B"]
+    champion_records = [r for r in graded_records if str(r.get("model_version") or "").upper() == "1.1.4"]
     scoped = champion_records if champion_records else graded_records
-    scope_label = "V1.1.3B production model" if champion_records else "Historical published archive (production-model results not yet published)"
+    scope_label = "V1.1.4 production model" if champion_records else "Historical published archive (production-model results not yet published)"
     st.caption(scope_label)
     agg = aggregate_metrics(scoped)
     if not agg.get("games"):
@@ -919,7 +925,7 @@ The site is built to answer four simple questions: **Who does the model like? By
 
 **Closing line** — the last valid pregame line. It is stored separately to measure closing-line value and is never substituted for the decision line when grading ATS.
 
-**Model vs market gap** — the difference between V1.1.3B's projected spread and the decision-time sportsbook spread. It is descriptive until enough historical market data exists to validate a betting rule.
+**Model vs market gap** — the difference between the projected spread and the decision-time sportsbook spread. It is descriptive until enough historical market data exists to validate a betting rule.
         """
     )
 
@@ -988,7 +994,7 @@ def render_admin_studio(store: SupabaseSlateStore | None, access, records: list[
 
     with market_tab:
         st.markdown("#### Refresh / publish market intelligence")
-        st.caption("Market data is downstream only. It cannot change the V1.1.3B prediction. Decision-time lines grade ATS; closing lines are retained separately for CLV.")
+        st.caption("Market data is downstream only. It cannot change the published prediction. Decision-time lines grade ATS; closing lines are retained separately for CLV.")
         if not records:
             st.info("Publish at least one decision board before adding market data.")
         else:
