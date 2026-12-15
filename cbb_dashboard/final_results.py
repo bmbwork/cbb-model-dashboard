@@ -8,10 +8,17 @@ import requests
 from .recovery import retry_transport
 
 
+class VerifiedScores(dict):
+    """Keep team identities attached until each individual revision is resolved."""
+    def __init__(self):
+        super().__init__()
+        self.teams = {}
+
+
 def final_scores(payload):
     if not isinstance(payload, list):
         raise ValueError('CBBD games response must be a list')
-    result = {}
+    result = VerifiedScores()
     for item in payload:
         if not isinstance(item, dict):
             continue
@@ -32,6 +39,11 @@ def final_scores(payload):
             identity, score = str(int(game_id)), (int(home), int(away))
             if identity in result and result[identity] != score:
                 raise ValueError('Conflicting final scores for game ' + identity)
+            names = tuple(str(item.get(k) or "").strip() for k in ("homeTeam", "awayTeam"))
+            if all(names):
+                if identity in result.teams and result.teams[identity] != names:
+                    raise ValueError("Conflicting participants for game " + identity)
+                result.teams[identity] = names
             result[identity] = score
     return result
 
@@ -64,8 +76,20 @@ def grade_frozen_board(board, scores, previous=None):
     out = board.copy()
     # Preserve previously verified finals if an upstream response is temporarily incomplete.
     resolved = dict(scores)
+    excluded = set()
+    teams = getattr(scores, 'teams', {})
+    for row in board.to_dict('records'):
+        key = str(int(float(row['Game ID'])))
+        pair = tuple(str(row.get(k) or '').strip() for k in ('Home Team','Away Team'))
+        if 'TBD' in pair or (key in teams and teams[key] != pair):
+            excluded.add(key)
     if previous is not None and not previous.empty:
         for row in previous.to_dict('records'):
+            key = str(int(float(row['Game ID'])))
+            if str(row.get('Status','')).casefold() == 'excluded':
+                excluded.add(key)
+            if key in excluded:
+                continue
             if row.get('Grade Eligible') is True:
                 h, a = pd.to_numeric(row.get('Final Home Score'), errors='coerce'), pd.to_numeric(row.get('Final Away Score'), errors='coerce')
                 if pd.notna(h) and pd.notna(a):
@@ -73,11 +97,16 @@ def grade_frozen_board(board, scores, previous=None):
                     if identity in resolved and resolved[identity] != score:
                         raise ValueError('Final-score correction requires review for game ' + identity)
                     resolved.setdefault(identity, score)
+    for key in excluded:
+        resolved.pop(key, None)
     ids = out['Game ID'].map(lambda x: str(int(float(x))))
     h = pd.Series([resolved.get(x, (np.nan, np.nan))[0] for x in ids], index=out.index, dtype=float)
     a = pd.Series([resolved.get(x, (np.nan, np.nan))[1] for x in ids], index=out.index, dtype=float)
     mask = h.notna() & a.notna()
     out['Status'] = np.where(mask, 'Final', 'Pending')
+    if excluded:
+        out.loc[ids.isin(excluded), 'Status'] = 'Excluded'
+        out.loc[ids.isin(excluded), 'Evaluation Exclusion'] = 'Unmatched event participants'
     out['Grade Eligible'] = mask
     out['Final Home Score'], out['Final Away Score'] = h, a
     winner = pd.Series(np.where(h > a, out['Home Team'], out['Away Team']), index=out.index).where(mask)

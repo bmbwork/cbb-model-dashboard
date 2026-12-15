@@ -7,13 +7,13 @@ from zoneinfo import ZoneInfo
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pandas as pd
 from supabase import create_client
-from cbb_dashboard.final_results import fetch_scores, grade_frozen_board, final_scores
+from cbb_dashboard.final_results import fetch_scores, grade_frozen_board, final_scores, VerifiedScores
 from cbb_dashboard.recovery import PipelineRun,AlreadyRunning,safe_error
 from cbb_dashboard.data import dataframe_records
 from cbb_dashboard.performance import slate_grade_metrics
 
 
-TERMINAL_NON_GRADED = {"canceled", "cancelled"}
+TERMINAL_NON_GRADED = {"canceled", "cancelled", "excluded"}
 
 
 def _bool_series(frame: pd.DataFrame, column: str) -> pd.Series:
@@ -38,9 +38,11 @@ def _grading_is_settled(previous: pd.DataFrame, expected_rows: int) -> bool:
 def _verified_scores_by_day(records):
     """Reuse already verified finals across immutable revisions of one slate."""
     known = {}
+    teams = {}
     for item in records:
         day = str(item['slate_date'])
         scores = known.setdefault(day,{})
+        pairs = teams.setdefault(day,{})
         previous = pd.DataFrame(item['record'].get('grading_json') or [])
         if previous.empty:
             continue
@@ -48,11 +50,19 @@ def _verified_scores_by_day(records):
         for row in eligible.to_dict('records'):
             parsed = final_scores([{'id':row.get('Game ID'),'status':'Final','homePoints':row.get('Final Home Score'),'awayPoints':row.get('Final Away Score')}])
             for game,value in parsed.items():
-                if game in scores and scores[game] != value:
+                pair = tuple(str(row.get(k) or '').strip() for k in ('Home Team','Away Team'))
+                if game in scores and (scores[game] != value or pairs.get(game) != pair):
                     scores[game] = None  # Conflicting history requires a fresh official result.
                 elif game not in scores:
                     scores[game] = value
-    return {day:{game:value for game,value in scores.items() if value is not None} for day,scores in known.items()}
+                    pairs[game] = pair
+    results = {}
+    for day,scores in known.items():
+        clean = VerifiedScores()
+        clean.update({k:v for k,v in scores.items() if v is not None})
+        clean.teams = {k:teams[day][k] for k in clean if all(teams[day][k])}
+        results[day] = clean
+    return results
 
 
 def grade_records(client,records,fetcher,*,apply=False):
@@ -88,7 +98,7 @@ def grade_records(client,records,fetcher,*,apply=False):
                 scores=cache[day]
             graded=grade_frozen_board(board,scores,previous)
             rows=dataframe_records(graded);count=int(graded['Grade Eligible'].sum());final_rows+=count
-            if not count:
+            if not count and 'Excluded' not in graded['Status'].values:
                 continue
             digest=hashlib.sha256(json.dumps(rows,sort_keys=True,separators=(',',':')).encode()).hexdigest()
             if digest==record.get('grading_sha256'):
