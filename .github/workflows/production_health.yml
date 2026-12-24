@@ -2,7 +2,11 @@ name: CBB Production Health
 
 on:
   schedule:
-    - cron: "19 */6 * * *"
+    # active_window covers Nov 1 through Apr 10 in Chicago.
+    # Keep Apr 11 at 00:19 UTC to cover Apr 10 locally.
+    - cron: "19 */6 * 1-3,11-12 *"
+    - cron: "19 */6 1-10 4 *"
+    - cron: "19 0 11 4 *"
   workflow_dispatch:
   push:
     branches: [main]
