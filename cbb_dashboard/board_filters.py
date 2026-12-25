@@ -85,14 +85,40 @@ def model_market_spread_gap(row: pd.Series) -> float:
     return abs(market - fair)
 
 
+def spread_history_for_pick(row: pd.Series) -> tuple[float, float, str]:
+    """Compare the model side at one book. A lone capture cannot show movement."""
+    side = model_pick_side(row)
+    missing = float("nan")
+    if not side:
+        return missing, missing, ""
+    current = _num(row.get("_market_current_home_spread"))
+    if np.isfinite(current) and row.get("_market_source_label"):
+        sign = 1 if side == "home" else -1
+        first = _num(row.get("_market_opening_home_spread"))
+        start = row.get("_market_first_spread_utc")
+        latest = row.get("_market_latest_snapshot_utc")
+        if not start or start == latest:
+            first = missing
+        return first * sign, current * sign, str(row["_market_source_label"])
+    # Legacy slates may have only best-price archive rows. Never compare
+    # different books when the best price switched between captures.
+    first_book = str(row.get(f"_best_open_spread_{side}_book_title") or "")
+    book = str(row.get(f"_best_current_spread_{side}_book_title") or "")
+    first = model_pick_open_spread(row)
+    start = row.get("_best_open_spread_captured_at_utc")
+    if (first_book != book or (start and start == row.get("_best_current_spread_captured_at_utc"))
+            or (row.get("_best_archive_event_key") and book in ("", "nan", "None"))):
+        first = missing
+    return first, model_pick_best_spread(row), book
+
+
 def spread_move_for_pick(row: pd.Series) -> float:
     """Current minus open from the model-pick perspective.
 
     Negative means the spread became less favorable to the model pick (market moved toward
     that team); positive means it became more favorable (market moved away from that team).
     """
-    current = model_pick_best_spread(row)
-    opening = model_pick_open_spread(row)
+    opening, current, _ = spread_history_for_pick(row)
     if not np.isfinite(current) or not np.isfinite(opening):
         return float("nan")
     return current - opening

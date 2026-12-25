@@ -82,7 +82,7 @@ def normalize_market_import(frame: pd.DataFrame) -> pd.DataFrame:
         raise MarketDataError("Missing market snapshot columns: " + ", ".join(sorted(missing)))
 
     out["Slate Date"] = pd.to_datetime(out["Slate Date"], errors="coerce").dt.date.astype("string")
-    out["Snapshot Time UTC"] = pd.to_datetime(out["Snapshot Time UTC"], errors="coerce", utc=True)
+    out["Snapshot Time UTC"] = pd.to_datetime(out["Snapshot Time UTC"], errors="coerce", utc=True, format="mixed")
     if out["Snapshot Time UTC"].isna().any():
         raise MarketDataError("Every market snapshot needs a valid Snapshot Time UTC.")
     out["Market Type"] = out["Market Type"].astype(str).str.strip().str.lower()
@@ -371,6 +371,7 @@ class GameMarketState:
     home_money_pct: float = np.nan
     away_money_pct: float = np.nan
     opening_home_spread: float = np.nan
+    first_spread_utc: str = ""
     current_home_spread: float = np.nan
     decision_home_spread: float = np.nan
     closing_home_spread: float = np.nan
@@ -479,14 +480,17 @@ def summarize_game_market(row: pd.Series, snapshots: pd.DataFrame) -> GameMarket
 
     decision = _decision_row(spread, model_time, start) if not spread.empty else None
     closing = _closing_row(spread, start) if not spread.empty else None
-    # A post-tip update may not retroactively create a tracked market opener.
-    open_explicit = _role_row(spread_display, "open") if not spread_display.empty else None
-    first_line = None
-    if not spread_display.empty:
-        line_candidates = spread_display[pd.to_numeric(spread_display.get("Home Line"), errors="coerce").notna()].copy()
-        if not line_candidates.empty:
-            first_line = line_candidates.sort_values("Snapshot Time UTC").iloc[0]
-    opening = open_explicit if open_explicit is not None else first_line
+    # A different book's earlier price or a later model revision cannot become
+    # the first capture of this series. A phase label alone is not a timestamp.
+    opening = None
+    if line_spread is not None:
+        same_book = spread_display.loc[
+            spread_display["Provider"].eq(line_spread["Provider"])
+            & spread_display["Source Label"].eq(line_spread["Source Label"])
+            & spread_display["Home Line"].notna()
+        ].sort_values("Snapshot Time UTC")
+        if not same_book.empty:
+            opening = same_book.iloc[0]
 
     def val(r: pd.Series | None, col: str) -> float:
         return _num(r.get(col)) if r is not None else float("nan")
@@ -515,6 +519,7 @@ def summarize_game_market(row: pd.Series, snapshots: pd.DataFrame) -> GameMarket
         home_money_pct=val(split_spread, "Home Money %"),
         away_money_pct=val(split_spread, "Away Money %"),
         opening_home_spread=open_line,
+        first_spread_utc=_safe_iso(opening["Snapshot Time UTC"]) if opening is not None else "",
         current_home_spread=val(line_spread, "Home Line"),
         decision_home_spread=val(decision, "Home Line"),
         closing_home_spread=val(closing, "Home Line"),
@@ -590,6 +595,7 @@ def attach_market_to_board(board: pd.DataFrame, snapshots: pd.DataFrame, context
             "_market_home_money_pct": s.home_money_pct,
             "_market_away_money_pct": s.away_money_pct,
             "_market_opening_home_spread": s.opening_home_spread,
+            "_market_first_spread_utc": s.first_spread_utc,
             "_market_current_home_spread": s.current_home_spread,
             "_market_decision_home_spread": s.decision_home_spread,
             "_market_closing_home_spread": s.closing_home_spread,

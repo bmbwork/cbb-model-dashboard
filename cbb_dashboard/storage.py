@@ -70,6 +70,12 @@ class SupabaseSlateStore:
     OWNER_SPLITS_TABLE = "cbb_owner_betting_splits"
     BEST_ODDS_ARCHIVE_TABLE = "cbb_owls_best_odds_archive"
     BEST_ODDS_CARD_VIEW = "cbb_owls_best_odds_card_state"
+    CARD_SPLIT_COLUMNS = (
+        "slate_date", "game_id", "provider", "provider_game_id",
+        "market_type", "snapshot_time_utc", "source_label", "sportsbook_scope",
+        "home_ticket_pct", "away_ticket_pct", "home_money_pct", "away_money_pct",
+        "over_ticket_pct", "under_ticket_pct", "over_money_pct", "under_money_pct",
+    )
 
     def __init__(self, config: StoreConfig, *, private_reader: bool = False):
         self.config = config
@@ -164,12 +170,7 @@ class SupabaseSlateStore:
         become an ATS decision/open/close source.
         """
         client = self._admin_client()
-        columns = ",".join([
-            "slate_date", "game_id", "provider", "provider_game_id",
-            "market_type", "snapshot_time_utc", "source_label", "sportsbook_scope",
-            "home_ticket_pct", "away_ticket_pct", "home_money_pct", "away_money_pct",
-            "over_ticket_pct", "under_ticket_pct", "over_money_pct", "under_money_pct",
-        ])
+        columns = ",".join(self.CARD_SPLIT_COLUMNS)
         try:
             def query():
                 return (client.table(self.OWNER_SPLITS_TABLE).select(columns)
@@ -183,6 +184,27 @@ class SupabaseSlateStore:
             return safe_rows
         except Exception as exc:
             raise StorageOperationError(f"Could not read card-safe betting splits: {type(exc).__name__}") from exc
+
+    def card_market_context(self, slate_date: str) -> tuple[list[dict], list[dict]]:
+        """Read first/latest pregame prices per book plus the last splits for every game.
+
+        The full archive can exceed 5,000 rows well before tip on a Saturday.
+        Project server-side before caching, never returning private split fields.
+        """
+        payload = self._admin_client().rpc("mobile_research_source_v14", {
+            "p_selection": slate_date, "p_operation": "board",
+        }).execute().data
+        if (not isinstance(payload, dict) or payload.get("selection") != slate_date
+                or not isinstance(payload.get("pairedMarkets"), list)
+                or not isinstance(payload.get("splits"), list)):
+            raise StorageOperationError("Compact market context unavailable for selected slate.")
+        prices = [dict(row, slate_date=slate_date) for row in payload["pairedMarkets"]]
+        splits = [
+            {**{col: row.get(col) for col in self.CARD_SPLIT_COLUMNS},
+             "slate_date": slate_date, "snapshot_role": "observed"}
+            for row in payload["splits"] if row.get("slate_date", slate_date) == slate_date
+        ]
+        return prices, splits
 
     def latest_owner_split_capture_time(self, slate_date: str) -> str | None:
         client = self._admin_client()

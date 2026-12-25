@@ -849,8 +849,8 @@ def best_odds_html(row: pd.Series) -> str:
     current_spread_book = _archive_book(row, f"_best_current_spread_{side}_book_title")
     current_ml = _num(row, f"_best_current_moneyline_{side}_price")
     current_ml_book = _archive_book(row, f"_best_current_moneyline_{side}_book_title")
-    open_spread = _num(row, f"_best_open_spread_{side}_line")
-    open_book = _archive_book(row, f"_best_open_spread_{side}_book_title")
+    from .board_filters import spread_history_for_pick
+    open_spread, tracked_spread, tracked_book = spread_history_for_pick(row)
     close_spread = _num(row, f"_best_close_spread_{side}_line")
     close_book = _archive_book(row, f"_best_close_spread_{side}_book_title")
 
@@ -862,13 +862,15 @@ def best_odds_html(row: pd.Series) -> str:
     implied = fmt_odds(row.get("Fair Moneyline"))
 
     if np.isfinite(open_spread):
-        open_text = f"{open_spread:+.1f}" + (f" · {esc(open_book)}" if open_book else "")
+        open_text = f"{open_spread:+.1f}"
     else:
         open_text = "Not tracked"
-    current_text = f"{current_spread:+.1f}" if np.isfinite(current_spread) else "Not reported by tracked books"
+    current_text = f"{tracked_spread:+.1f}" if np.isfinite(tracked_spread) else "Not reported by tracked books"
+    if np.isfinite(tracked_spread) and tracked_book:
+        current_text += f" · {esc(tracked_book)}"
     close_text = f"{close_spread:+.1f}" + (f" · {esc(close_book)}" if close_book else "") if np.isfinite(close_spread) else "Pending"
 
-    move = current_spread - open_spread if np.isfinite(current_spread) and np.isfinite(open_spread) else float("nan")
+    move = tracked_spread - open_spread
     if not np.isfinite(move):
         signal, tone = f"Market movement not available for {pick}", "muted"
     elif abs(move) < 0.05:
@@ -886,7 +888,7 @@ def best_odds_html(row: pd.Series) -> str:
         clv_text = f"{clv:+.1f} pts" if abs(clv) >= 0.05 else "0.0 pts"
 
     from .public_consensus import split_snapshot_label
-    quote_time = row.get("_best_current_spread_captured_at_utc",row.get("_best_current_moneyline_captured_at_utc"))
+    quote_time = row.get("_market_latest_snapshot_utc") if np.isfinite(_num(row, "_market_current_home_spread")) else row.get("_best_current_spread_captured_at_utc",row.get("_best_current_moneyline_captured_at_utc"))
     quote_note = split_snapshot_label(quote_time,row)
     primary = "".join([
         f'<div class="primary-stat model"><span>MODEL SPREAD</span><strong>{esc(fair_text)}</strong><small>independent forecast line</small></div>',

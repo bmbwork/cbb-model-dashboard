@@ -51,7 +51,7 @@ def install_board_summary_runtime() -> None:
         _APPLIED = True
         return
 
-    def patched(frame: pd.DataFrame, *args, **kwargs) -> str:
+    def patched(frame: pd.DataFrame, *args, summary_frame=None, **kwargs) -> str:
         base = original(frame, *args, **kwargs)
         if frame is None or frame.empty:
             return base
@@ -59,7 +59,7 @@ def install_board_summary_runtime() -> None:
         # This avoids duplicating the row on Home/other grids.
         if "_filter_best_ml" not in frame.columns and "_filter_best_spread" not in frame.columns:
             return base
-        return _summary_html(frame) + base
+        return _summary_html(summary_frame if summary_frame is not None else frame) + base
 
     patched._sf_record_summary = True
     intelligence.game_card_grid_html = patched

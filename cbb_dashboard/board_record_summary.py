@@ -37,6 +37,21 @@ def _record_text(wins: int, losses: int, pushes: int = 0) -> str:
     return f"{wins}-{losses}" + (f"-{pushes}P" if pushes else "")
 
 
+def daily_ml_record(board: pd.DataFrame) -> str:
+    """Use the published revision's grading ledger before filtering or limiting cards."""
+    eligible = board["_grade_eligible"].eq(True)
+    correct = board.loc[eligible, "_ml_correct"].dropna()
+    record, count = _record(correct)
+    if not count:
+        return ""
+    parts = [f"Daily model ML {record}", f"{count}/{len(board)} graded"]
+    if "_primary_eligible" in board:
+        primary = correct.loc[board.loc[correct.index, "_primary_eligible"].eq(True)]
+        if 0 < len(primary) < count:
+            parts.append(f"Primary evaluation {_record(primary)[0]}")
+    return " · ".join(parts)
+
+
 def _model_spread_record(board: pd.DataFrame, eligible: pd.Series) -> tuple[str, int]:
     wins = losses = pushes = 0
     for idx, row in board.loc[eligible].iterrows():
