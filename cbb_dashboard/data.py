@@ -281,6 +281,9 @@ def attach_grading(board: pd.DataFrame, grading: pd.DataFrame | None) -> pd.Data
         "Game ID", "_grade_eligible", "_final_away", "_final_home", "_actual_winner",
         "_ml_correct", "_spread_correct", "_market_home_spread", "_spread_source", "_closing_home_spread", "_closing_source",
     ]
+    if "Primary Evaluation Eligible" in graded:
+        graded["_primary_eligible"] = graded["Primary Evaluation Eligible"]
+        result_cols.append("_primary_eligible")
     right = graded[result_cols].copy()
     left = board.copy()
     left["__gid"] = left["Game ID"].astype(str)

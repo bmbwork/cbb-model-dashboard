@@ -32,6 +32,7 @@ def _market_ready_board(board_df: pd.DataFrame) -> pd.DataFrame:
     board.loc[0, "_best_current_spread_home_book_title"] = "FanDuel"
     board.loc[0, "_best_current_moneyline_home_book_title"] = "DraftKings"
     board.loc[0, "_best_open_spread_home_line"] = -4.5
+    board.loc[0, "_best_open_spread_home_book_title"] = "FanDuel"
     board.loc[0, "_best_close_spread_home_line"] = -6.5
 
     # Game 2 model pick is away.
@@ -41,6 +42,7 @@ def _market_ready_board(board_df: pd.DataFrame) -> pd.DataFrame:
     board.loc[1, "_best_current_spread_away_book_title"] = "Circa"
     board.loc[1, "_best_current_moneyline_away_book_title"] = "Circa"
     board.loc[1, "_best_open_spread_away_line"] = 3.5
+    board.loc[1, "_best_open_spread_away_book_title"] = "Circa"
 
     board.loc[0, "_market_home_money_pct"] = 61
     board.loc[0, "_market_home_ticket_pct"] = 48
@@ -152,7 +154,8 @@ def test_public_card_split_projection_keeps_raw_table_private():
     assert 'row["snapshot_role"] = "observed"' in method
     for forbidden in ["home_line", "away_line", "sharp_side", "sharp_signal", "sharp_gap_pts"]:
         assert f'"{forbidden}"' not in method
-    assert "cached_card_split_list" in app
+    assert "cached_market_context" in app and "card_market_context" in app
+    assert "self.CARD_SPLIT_COLUMNS" in method
     assert "display_snapshots" in app
     assert "revoke all on table public.cbb_owner_betting_splits from anon, authenticated" in sql
     assert "grant select on table public.cbb_owner_betting_splits to anon" not in sql

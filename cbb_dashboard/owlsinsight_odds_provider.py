@@ -57,6 +57,11 @@ TEAM_ALIASES = {
     "uncg": "north carolina greensboro",
     "app state": "appalachian state",
     "pitt": "pittsburgh",
+    "tarleton st": "tarleton state",
+    "fgcu": "florida gulf coast",
+    "etsu": "east tennessee state",
+    "bakersfield": "cal state bakersfield",
+    "lmu": "loyola marymount",
 }
 
 

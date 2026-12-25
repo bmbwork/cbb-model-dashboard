@@ -66,7 +66,9 @@ def result_banner(row) -> str:
     a=number(row.get('_final_away',row.get('Final Away Score')))
     if not eligible or h is None or a is None or min(h,a)<0 or not h.is_integer() or not a.is_integer(): return ''
     pick=str(row.get('Model Pick') or '')
-    winner=str(row.get('Home Team')) if h>a else str(row.get('Away Team'))
+    home,away=str(row.get('Home Team') or ''),str(row.get('Away Team') or '')
+    if not home or not away or home==away or pick not in (home,away): return ''
+    winner=home if h>a else away
     ml='PUSH' if h==a else 'W' if winner==pick else 'L'
     spread=graded_spread(row);label='SPREAD' if spread['kind']=='sportsbook' else 'MODEL LINE'
     def pill(label,result):
@@ -80,11 +82,12 @@ def result_banner(row) -> str:
         elif spread['clearance'] is not None:
             detail+=f" | {'covered' if spread['clearance']>0 else 'missed'} by {abs(spread['clearance']):.1f} points"
         detail+=' | Saved pregame sportsbook spread' if spread['kind']=='sportsbook' else ' | Frozen model-line evaluation; no sportsbook wager was recorded'
-    wins=int(ml=='W')+int(spread['result']=='W')
-    state='sweep' if wins==2 else 'win' if wins else 'loss'
-    title='ML + SPREAD SWEEP' if wins==2 and spread['kind']=='sportsbook' else 'WINNING RESULT' if wins else 'FINAL RESULT'
-    return (f'<div class="result-banner {state}"><div class="result-mark">{"W" if wins else "P" if ml=="PUSH" else "L"}</div>'
-            f'<div class="result-copy"><div class="result-headline">{title}</div><div class="result-final">FINAL {a:.0f}-{h:.0f}</div></div>'
+    # The large mark always grades the model's winner, independently of ATS.
+    sweep=ml=='W' and spread['result']=='W' and spread['kind']=='sportsbook'
+    state='sweep' if sweep else {'W':'win','L':'loss','PUSH':'pending'}[ml]
+    title='ML + SPREAD SWEEP' if sweep else f'MODEL ML {ml} · {escape(pick)}'
+    return (f'<div class="result-banner {state}"><div class="result-mark">{ml[0]}</div>'
+            f'<div class="result-copy"><div class="result-headline">{title}</div><div class="result-final">FINAL · {escape(away)} {a:.0f} · {escape(home)} {h:.0f}</div></div>'
             f'<div class="result-outcomes">{pill("ML",ml)}{pill(label,spread["result"])}</div>'
             f'<div class="result-line">{escape(detail)}</div></div>')
 

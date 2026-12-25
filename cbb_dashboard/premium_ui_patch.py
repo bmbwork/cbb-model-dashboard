@@ -220,6 +220,7 @@ def premium_betting_splits_html(row: pd.Series) -> str:
     from .public_consensus import split_snapshot_label
     away,home = str(row.get("Away Team") or "Away"),str(row.get("Home Team") or "Home")
     cards=[]
+    sources=set()
     specs = [
         ("spread","SPREAD MONEY",_line_team(away,row.get("_market_spread_split_away_line",row.get("_market_current_away_spread"))),_line_team(home,row.get("_market_spread_split_home_line",row.get("_market_current_home_spread"))),"_market_away","_market_home"),
         ("ml","MONEYLINE MONEY",away,home,"_market_ml_away","_market_ml_home"),
@@ -235,9 +236,10 @@ def premium_betting_splits_html(row: pd.Series) -> str:
             if lt is None or rt is None or not(0<=lt<=100 and 0<=rt<=100) or abs(lt+rt-100)>1.01:continue
             card=f'<div class="sf-money-card"><div class="sf-money-title">{escape(title)}</div><p>Money not reported</p><p>Tickets: {escape(left)} {lt:.0f}% · {escape(right)} {rt:.0f}%</p></div>'
         source=row.get(f"_market_{prefix}_split_source_label",row.get("_market_split_source_label")) or "Owls Insight"
+        sources.add(str(source))
         stamp=row.get(f"_market_{prefix}_split_time",row.get("_market_split_latest_snapshot_utc"))
         cards.append('<div class="sf-money-source-group">'+card+f'<p class="sf-split-source">{escape(str(source))} · {escape(split_snapshot_label(stamp,row))}</p></div>')
-    source = str(row.get("_market_split_source_label") or "Owls Insight")
+    source = next(iter(sources)) if len(sources) == 1 else "By sportsbook"
     if not cards:
         if bool(row.get("_aggregate_public_available",False)):
             message="Owl sportsbook splits not reported; reported public consensus is shown below."
@@ -284,7 +286,7 @@ def _patch_market_attach() -> None:
                 continue
             start = pd.to_datetime(game.get("_start_dt"), utc=True, errors="coerce")
             if time_col and pd.notna(start):
-                game_rows = game_rows[game_rows[time_col].isna() | (game_rows[time_col] < start)]
+                game_rows = game_rows[game_rows[time_col] < start]
             if game_rows.empty:
                 continue
 
@@ -304,7 +306,21 @@ def _patch_market_attach() -> None:
             # Both sides, source, timestamp and market line must come from ONE
             # split row. Newer odds-only rows must never erase a reported split.
             for kind,prefix,left,right in (("spread","spread","Home","Away"),("moneyline","ml","Home","Away"),("total","total","Over","Under")):
-                selected = latest(kind,tuple(f"{side} {metric} %" for side in (left,right) for metric in ("Money","Ticket")))
+                # A newer tickets-only feed cannot erase a complete handle pair.
+                # Keep both sides and provenance from the same snapshot.
+                selected = None
+                rows = game_rows[game_rows[market_col].astype(str).str.lower().eq(kind)]
+                if time_col:
+                    rows = rows.sort_values(time_col, ascending=False)
+                for metric in ("Money", "Ticket"):
+                    a, b = f"{left} {metric} %", f"{right} {metric} %"
+                    if a not in rows or b not in rows:
+                        continue
+                    x, y = (pd.to_numeric(rows[col], errors="coerce") for col in (a, b))
+                    valid = rows[x.between(0, 100) & y.between(0, 100) & (x + y - 100).abs().le(1.01)]
+                    if not valid.empty:
+                        selected = valid.iloc[0]
+                        break
                 if selected is None:continue
                 for side,field in ((left,"home" if kind!="total" else "over"),(right,"away" if kind!="total" else "under")):
                     for metric in ("money","ticket"):

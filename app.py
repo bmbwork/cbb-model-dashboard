@@ -163,6 +163,7 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 from cbb_dashboard.spread_display import install_spread_display
+from cbb_dashboard.board_record_summary import daily_ml_record
 from cbb_dashboard.board_summary_runtime import install_board_summary_runtime
 from cbb_dashboard import intelligence as _cbb_intelligence
 install_spread_display()
@@ -496,6 +497,9 @@ def _compact_slate_table(board: pd.DataFrame) -> pd.DataFrame:
 
 
 def render_slates_by_date(board: pd.DataFrame, report) -> None:
+    record = daily_ml_record(board)
+    if record:
+        st.markdown(f"**{record}**")
     st.markdown('<div class="cbb-kicker">SLATE DISCOVERY</div>', unsafe_allow_html=True)
     st.markdown('<div class="section-title">Filter this slate</div>', unsafe_allow_html=True)
     st.markdown('<div class="slate-filter-note">Filters change only what is displayed. The published forecast stays fixed. Sportsbook information is shown for comparison.</div>', unsafe_allow_html=True)
@@ -602,7 +606,7 @@ def render_slates_by_date(board: pd.DataFrame, report) -> None:
                 st.markdown(game_card_html(row), unsafe_allow_html=True)
                 st.markdown(evidence_html(row), unsafe_allow_html=True)
     else:
-        st.markdown(game_card_grid_html(visible), unsafe_allow_html=True)
+        st.markdown(game_card_grid_html(visible, summary_frame=filtered), unsafe_allow_html=True)
 
     if limit < len(filtered):
         st.caption(f"Showing {limit} of {len(filtered)} matching games. Choose All to render the full filtered slate.")
@@ -1297,17 +1301,18 @@ def cached_best_odds_archive(_store: SupabaseSlateStore | None, start_utc: str, 
 
 
 @st.cache_data(ttl=30, show_spinner=False)
-def cached_market_list(_store: SupabaseSlateStore | None, slate_date: str) -> list[dict[str, Any]]:
-    if _store is None or not slate_date:
-        return []
-    return _store.list_market_snapshots(slate_date=slate_date, limit=5000)
-
-
-@st.cache_data(ttl=30, show_spinner=False)
-def cached_card_split_list(_store: SupabaseSlateStore | None, slate_date: str) -> list[dict[str, Any]]:
-    if _store is None or not slate_date:
-        return []
-    return _store.list_card_split_projection(slate_date=slate_date, limit=5000)
+def cached_market_context(_store: SupabaseSlateStore, slate_date: str) -> tuple[list[dict], list[dict]]:
+    try:
+        return _store.card_market_context(slate_date)
+    except Exception:
+        # Keep older deployments usable without passing off the first pages of
+        # a busy day's history as the current market.
+        prices = _store.list_market_snapshots(slate_date=slate_date, limit=5000)
+        try:
+            splits = _store.list_card_split_projection(slate_date=slate_date, limit=5000)
+        except Exception:
+            splits = []
+        return (prices if len(prices) < 5000 else []), splits
 
 
 @st.cache_data(ttl=30, show_spinner=False)
@@ -1342,7 +1347,8 @@ def load_public_board(
         if store is not None:
             try:
                 slate_date = str(record.get("slate_date") or "")
-                market_snapshots = snapshots_frame(cached_market_list(store, slate_date))
+                prices, split_rows = cached_market_context(store, slate_date)
+                market_snapshots = snapshots_frame(prices)
                 market_context = context_frame(cached_context_list(store, slate_date))
 
                 # Raw betting-split history remains private in Supabase. Pull only
@@ -1352,7 +1358,6 @@ def load_public_board(
                 # provenance.
                 display_snapshots = market_snapshots
                 try:
-                    split_rows = cached_card_split_list(store, slate_date)
                     if split_rows:
                         split_projection = snapshots_frame(split_rows)
                         display_snapshots = pd.concat([market_snapshots, split_projection], ignore_index=True, sort=False)
