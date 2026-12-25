@@ -130,3 +130,26 @@ def test_generic_market_records_keep_raw_fields_for_owner_only_archives():
     assert saved
     assert all("sharp_side" in row and "capture_trigger" in row for row in saved)
     assert {"sharp_side", "capture_trigger"}.issubset(MARKET_SNAPSHOT_PRIVATE_FIELDS)
+
+
+def test_non_di_only_no_overlap_keeps_real_archive_and_does_not_hide_feed_failures():
+    import pytest
+    from scripts.archive_owls_best_odds import validate_coverage
+
+    client = FakeClient()
+    game = client.published[0]["board_json"][0]
+    game.update({"Game Classification": "D1_VS_NON_D1", "D1 Evaluation Eligible": False})
+    provider = OwlsInsightOddsProvider(OwlsInsightOddsConfig(api_key="test"))
+    outside = {**event(), "commence_time": "2026-11-18T20:00:00Z", "home_team": "Other University"}
+    stats = persist_published_board_market_snapshots(
+        client, provider, [outside],
+        pd.Timestamp("2026-11-14T19:45:00Z"), "2026-11-14T19:30:00Z",
+    )
+    assert not client.saved
+    assert validate_coverage(stats, 2) == "non_d1_only_outside_feed_dates"
+    with pytest.raises(RuntimeError, match="zero verified"):
+        validate_coverage(stats, 0)
+    for changes in (dict(non_d1_games=0), dict(overlapping_dates=1),
+                    dict(matched_board_games=1), dict(invalid_provider_dates=1)):
+        with pytest.raises(RuntimeError, match="no paired"):
+            validate_coverage({**stats, **changes}, 2)

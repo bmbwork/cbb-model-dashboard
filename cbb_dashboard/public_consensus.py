@@ -5,6 +5,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from html import escape
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -34,9 +35,32 @@ def _key(value: Any) -> str:
 def fetch_consensus_html(timeout: float = 30.0) -> str:
     response = transport_get(requests,CONSENSUS_URL,headers={"User-Agent":USER_AGENT,"Accept":"text/html,application/xhtml+xml"},timeout=timeout)
     response.raise_for_status()
-    if "Consensus Picks" not in response.text or "% of Bets" not in response.text:
+    if "Consensus Picks" not in response.text:
         raise RuntimeError("CBB consensus page did not contain the expected public betting markers")
     return response.text
+
+
+def _confirmed_off_day(html: str, board: pd.DataFrame, current: datetime) -> bool:
+    """Accept a dated provider off-day only when our own slate agrees."""
+    if "% of Bets" in html or "% of Money" in html:
+        return False
+    page = BeautifulSoup(html, "html.parser")
+    heading = page.select_one(".module-body.blank-slate h3")
+    if not page.title or not heading:
+        return False
+    title = _text(page.title.get_text())
+    today = current.astimezone(ZoneInfo("America/New_York")).date()
+    day = re.sub(r"(\d)(st|nd|rd|th),", r"\1,", title)
+    if day != f"NCAAB Consensus Picks and Money Splits - {today:%B} {today.day}, {today.year}":
+        return False
+    if not _text(heading.get_text()).startswith("There are no games scheduled today."):
+        return False
+    tips = pd.to_datetime(board["Start Time UTC"], utc=True, errors="coerce")
+    return (
+        tips.notna().all()
+        and not tips.dt.tz_convert("America/New_York").dt.date.eq(today).any()
+        and not board["slate_date"].eq(today.isoformat()).any()
+    )
 
 
 def _market_node(marker: Tag) -> Tag | None:
@@ -221,11 +245,18 @@ def collect_public_consensus(admin_client, *, now: datetime | None = None) -> di
     admin_client.table("cbb_consensus_refresh_runs").insert({"refresh_run_id":run,"requested_at":stamp,"status":"running","source_url":CONSENSUS_URL}).execute()
     try:
         board=_active_board(admin_client,current)
-        if board.empty:
-            admin_client.table("cbb_consensus_refresh_runs").update({"completed_at":stamp,"status":"completed","requested_games":0,"parsed_matchups":0,"matched_events":0,"unmatched_active_events":0}).eq("refresh_run_id",run).execute()
-            return {"refresh_run_id":run,"stored_rows":0}
+        html = "" if board.empty else fetch_consensus_html()
+        if board.empty or _confirmed_off_day(html, board, current):
+            reason = "no_upcoming_board" if board.empty else "source_confirmed_no_games_today"
+            values = {
+                "completed_at": stamp, "status": "completed", "requested_games": 0,
+                "parsed_matchups": 0, "matched_events": 0, "unmatched_active_events": 0,
+                "diagnostics": {"reason": reason, "future_board_games": len(board)},
+            }
+            admin_client.table("cbb_consensus_refresh_runs").update(values).eq("refresh_run_id", run).execute()
+            return {"refresh_run_id": run, "stored_rows": 0, **values}
         known=set(board["Away Team"].astype(str)).union(set(board["Home Team"].astype(str)))
-        parsed=parse_consensus_html(fetch_consensus_html(),known_teams=list(known))
+        parsed=parse_consensus_html(html,known_teams=list(known))
         lookup={(_key(r["Away Team"]),_key(r["Home Team"])):r for _,r in board.iterrows()}
         source_pairs={(r["away_team"],r["home_team"]) for r in parsed}
         if not parsed:raise RuntimeError("CBB consensus page returned no validated split markets for the active board")
@@ -234,7 +265,7 @@ def collect_public_consensus(admin_client, *, now: datetime | None = None) -> di
             game=lookup.get((_key(row["away_team"]),_key(row["home_team"])))
             if game is None: continue
             matched.append({"refresh_run_id":run,"slate_date":str(game["slate_date"]),"game_id":str(game["Game ID"]),"market_type":row["market_type"],"side":row["side"],"line":row["line"],"tickets_pct":row["tickets_pct"],"handle_pct":row["handle_pct"],"observed_at":stamp}); events.add(str(game["Game ID"]))
-        minimum=max(2,math.ceil(min(len(source_pairs),len(board))*0.20)) if source_pairs else 0
+        minimum = min(len(board), max(2, math.ceil(min(len(source_pairs), len(board)) * 0.20)))
         if len(events)<minimum:
             raise RuntimeError(f"CBB consensus coverage failed closed: matched {len(events)} games; minimum={minimum}")
         for start in range(0,len(matched),500): admin_client.table("cbb_consensus_splits").insert(matched[start:start+500]).execute()

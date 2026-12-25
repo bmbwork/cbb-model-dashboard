@@ -19,7 +19,6 @@ from cbb_dashboard.owlsinsight_odds_provider import (
 )
 
 TABLE = "cbb_owls_best_odds_archive"
-CARD_VIEW = "cbb_owls_best_odds_card_state"
 CLOSE_WINDOW_MINUTES = int(os.getenv("CBB_CLOSE_WINDOW_MINUTES", "25"))
 LOOKAHEAD_DAYS = int(os.getenv("CBB_ARCHIVE_LOOKAHEAD_DAYS", "45"))
 
@@ -42,22 +41,57 @@ def now_utc() -> pd.Timestamp:
 
 
 def current_window(client: Any, now: pd.Timestamp) -> list[dict[str, Any]]:
-    # The old view ranked the entire archive before applying the time filter.
-    # The RPC narrows event keys before ranking, retaining original opens.
-    params = {"window_time": now.isoformat(), "days_ahead": LOOKAHEAD_DAYS}
-    result = []
-    page_size = 250
+    """Load close-guard state, independently of the full consumer price history.
+
+    Archive keys include the tip time. Filter on that indexed column, never on
+    capture time: a week's-old quote may still be the last genuine pregame price.
+    The scheduler only needs existing closes and the last observation per market.
+    """
+    earliest = (now - timedelta(hours=24)).isoformat()
+    latest = (now + timedelta(minutes=CLOSE_WINDOW_MINUTES)).isoformat()
+    fields = "id,archive_event_key,market_type,commence_time_utc,captured_at_utc,snapshot_role"
+    page_size = 500
+    selected = {}
+    offset = 0
     while True:
         def page():
-            return (client.rpc("cbb_odds_window_v114", params)
-                    .order("captured_at_utc").order("id").order("snapshot_role")
-                    .range(len(result), len(result) + page_size - 1).execute())
+            return (client.table(TABLE).select(fields)
+                    .gte("commence_time_utc", earliest).lte("commence_time_utc", latest)
+                    .order("commence_time_utc").order("id")
+                    .range(offset, offset + page_size - 1).execute())
+
         batch = rows(retry_transport(page))
-        result.extend(batch)
+        for row in batch:
+            start = datetime.fromisoformat(row["commence_time_utc"])
+            captured = datetime.fromisoformat(row["captured_at_utc"])
+            if captured >= start or captured > now:
+                continue
+            key = (row["archive_event_key"], row["market_type"])
+            order = (row["snapshot_role"] == "close", captured, row["id"])
+            if key not in selected or order > selected[key][0]:
+                selected[key] = (order, row)
         if len(batch) < page_size:
-            return result
-        if len(result) >= 50000:
-            raise RuntimeError("CBB odds window exceeded safe paging bound")
+            break
+        offset += len(batch)
+        if offset >= 50000:
+            raise RuntimeError("CBB close window exceeded safe paging bound")
+
+    # Only missed closes are copied to the ledger. Load all fields for those
+    # exact rows, avoiding repeated ranking and transfer of large book payloads.
+    existing = []
+    pending = []
+    for (closed, _, row_id), row in selected.values():
+        if closed or datetime.fromisoformat(row["commence_time_utc"]) > now:
+            existing.append(row)
+        else:
+            pending.append(row_id)
+    for index in range(0, len(pending), 40):
+        ids = pending[index:index + 40]
+        sources = rows(retry_transport(lambda: client.table(TABLE).select("*").in_("id", ids).execute()))
+        if {r["id"] for r in sources} != set(ids):
+            raise RuntimeError("CBB close source rows changed during readback")
+        existing.extend(sources)
+    return existing
 
 
 def event_state(existing: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -179,6 +213,8 @@ def persist_published_board_market_snapshots(
     )
     board_games = 0
     matched_games = 0
+    non_d1_games = 0
+    board_dates = set()
     snapshot_records: list[dict[str, Any]] = []
 
     for published in rows(response):
@@ -192,6 +228,12 @@ def persist_published_board_market_snapshots(
         if eligible.empty:
             continue
 
+        # Keep collecting supported non-D1 markets. Only explicitly classified
+        # games can explain absent coverage, never a missing eligibility flag.
+        non_d1_games += int((
+            eligible["Game Classification"].eq("D1_VS_NON_D1") & ~eligible["_is_d1"]
+        ).sum())
+        board_dates.update(starts.loc[eligible.index].dt.tz_convert("America/Chicago").dt.date)
         mapped = provider.map_board_games(eligible, events)
         matched_games += len(mapped)
         for match in mapped:
@@ -229,12 +271,35 @@ def persist_published_board_market_snapshots(
     # Existing Supabase market publisher may exceed transport frame limits on
     # large slates. Keep individual batches small and idempotent by raw hash.
     stored = verified_upsert(client,"cbb_market_snapshots",snapshot_records)
+    provider_starts = [pd.to_datetime(event.get("commence_time"), utc=True, errors="coerce") for event in events]
+    provider_dates = {start.tz_convert("America/Chicago").date() for start in provider_starts if pd.notna(start)}
     return {
         "future_board_games": board_games,
+        "non_d1_games": non_d1_games,
+        "overlapping_dates": len(board_dates & provider_dates),
+        "invalid_provider_dates": sum(pd.isna(start) for start in provider_starts),
         "matched_board_games": matched_games,
         "snapshot_rows": len(snapshot_records),
         "rows_written": stored,
     }
+
+
+def validate_coverage(paired: dict[str, int], written: int) -> str:
+    future = paired["future_board_games"]
+    if not future:
+        return "no_future_board"
+    if not written:
+        raise RuntimeError("Upcoming CBB board has zero verified Owls archive rows")
+    if paired["snapshot_rows"]:
+        return "paired"
+    if (future == paired["non_d1_games"] and not paired["matched_board_games"]
+            and not paired["overlapping_dates"] and not paired["invalid_provider_dates"]):
+        return "non_d1_only_outside_feed_dates"
+    raise RuntimeError(
+        "Upcoming published CBB board has no paired Owls quotes; "
+        "check provider coverage, event mapping, authorization and rate limits."
+    )
+
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Archive best available Owls NCAAB ML/spread prices.")
@@ -257,7 +322,7 @@ def main() -> int:
         missed_count = upsert(client, missed)
         if missed_count:
             print(f"Finalized {missed_count} missed close row(s) using the last stored pregame snapshot.")
-            existing = current_window(client, now)
+            existing.extend(missed)
 
         wanted_keys: set[str] | None = None
         if args.mode == "close":
@@ -323,16 +388,9 @@ def main() -> int:
             f"snapshots={paired['snapshot_rows']} "
             f"written={paired['rows_written']}."
         )
-        if paired["future_board_games"] and not paired["snapshot_rows"]:
-            raise RuntimeError(
-                "Upcoming published CBB board has no paired Owls quotes; "
-                "check provider coverage, event mapping, authorization and rate limits."
-            )
-        if paired["future_board_games"] and not written:
-            raise RuntimeError(
-                "Upcoming CBB board has zero Owls archive rows; mobile sportsbook cards "
-                "will be empty even when Streamlit market snapshots exist."
-            )
+        execution.rows = written + paired["rows_written"]
+        execution.details = {"archive_rows": written, **paired}
+        execution.details["board_coverage"] = validate_coverage(paired, written)
         print(
             f"Owls best-odds archive complete: mode={args.mode} provider_events={len(events)} "
             f"eligible_events={event_count} rows_written={written}."
@@ -346,8 +404,6 @@ def main() -> int:
                 f"minute={provider.last_rate_headers.get('remaining_minute') or 'n/a'} "
                 f"month={provider.last_rate_headers.get('remaining_month') or 'n/a'}"
             )
-        execution.rows = written + paired["rows_written"]
-        execution.details = {"archive_rows":written,**paired}
         return 0
 
 
