@@ -117,12 +117,10 @@ def _cached_session_valid(expected_product: str) -> bool:
 
 
 def require_stat_factory_access(expected_product: str, session_hours: int = 4) -> None:
-    """Require a valid Stat Factory launch and continuously recheck membership.
+    """Require a current operator session for the legacy console.
 
-    Direct Streamlit URLs fail closed. The parent site issues a one-time launch
-    credential only after checking the user's current product entitlement or
-    staff authority. Active Streamlit sessions revalidate that access with the
-    parent at least once per minute on reruns.
+    Every direct visit stops at the website link unless the parent verifies
+    operator authority. Revalidate active sessions on reruns after one minute.
     """
     _ = session_hours  # Kept for backwards-compatible call sites.
 
@@ -142,14 +140,13 @@ def require_stat_factory_access(expected_product: str, session_hours: int = 4) -
                 pass
             return
 
-    st.error("Stat Factory membership access is required to open this dashboard.")
-    st.caption(
-        "Open this terminal from your Stat Factory account. Typing the Streamlit URL directly does not bypass access."
-    )
+    st.info("CBB research has moved to Stat Factory.")
+    st.caption("Use your existing account on stat-factory.com and update your bookmark.")
+    board = "https://stat-factory.com/research/cbb"
     try:
-        st.link_button("Return to Stat Factory", "https://stat-factory.com/account")
+        st.link_button("Open CBB research", board)
     except Exception:
-        st.markdown("[Return to Stat Factory](https://stat-factory.com/account)")
+        st.markdown(f"[Open CBB research]({board})")
     st.stop()
 
 
